@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 from time import sleep
@@ -193,8 +194,14 @@ def download_section(m):
 
 
 def public_bytes(address, limit):
-    # Only caller-constructed GitHub endpoints are used; no submitted URLs or credentials.
-    request = Request(address, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'max-ultra-community-catalog', 'Cache-Control': 'no-cache'})
+    # Only caller-constructed GitHub endpoints are used; no submitted URLs.
+    headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'max-ultra-community-catalog', 'Cache-Control': 'no-cache'}
+    token = os.environ.get('GH_TOKEN')
+    if token and urlparse(address).scheme == 'https' and urlparse(address).hostname == 'api.github.com':
+        # Unauthenticated API calls share 60 requests an hour per runner IP and fail with 403 when others used them.
+        # The token goes to the API host only; downloads from github.com stay anonymous.
+        headers['Authorization'] = 'Bearer ' + token
+    request = Request(address, headers=headers)
     with urlopen(request, timeout=60) as response:
         data = response.read(limit + 1)
     require(len(data) <= limit, 'Published response exceeds size limit')

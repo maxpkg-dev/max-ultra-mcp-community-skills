@@ -393,6 +393,34 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((path.parent / 'package/skill.json').read_bytes(), before)
 
 
+class PublicBytesTests(unittest.TestCase):
+    def requests(self, address, environment):
+        sent = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def opener(request, timeout):
+            sent.append(request)
+            return Response(b'{}')
+
+        with patch.dict('os.environ', environment, clear=True), patch.object(catalog, 'urlopen', opener):
+            self.assertEqual(catalog.public_bytes(address, 1024), b'{}')
+        return sent[0]
+
+    def test_token_only_for_the_github_api(self):
+        api = 'https://api.github.com/repos/o/r/releases/tags/x-v1.0.0'
+        self.assertEqual(self.requests(api, {'GH_TOKEN': 'secret'}).get_header('Authorization'), 'Bearer secret')
+        self.assertIsNone(self.requests(api, {}).get_header('Authorization'))
+        for address in ('https://github.com/o/r/releases/download/x-v1.0.0/x.zip', 'http://api.github.com/repos/o/r',
+                        'https://api.github.com.example.org/repos/o/r'):
+            self.assertIsNone(self.requests(address, {'GH_TOKEN': 'secret'}).get_header('Authorization'), address)
+
+
 class FakeAPI:
     def __init__(self, release=None, remote=None):
         self.release, self.remote, self.calls = release, remote or {}, []
