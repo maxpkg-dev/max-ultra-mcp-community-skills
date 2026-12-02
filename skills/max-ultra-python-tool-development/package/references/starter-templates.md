@@ -35,6 +35,10 @@ Confetti** and **Burst From Here**. It also adds the Before / After compare slid
 (`gallery.CompareSlider`), shown in the trainer's Cards & Gallery section. Both were checked inside 3ds Max 2022 and
 2027 (see [evidence](evidence.md)).
 
+Version 1.4.0 makes the API findable: `api.mcp_api_manifest()` turns `OPERATIONS` into `max-ultra-mcp-api.json`,
+which `tools/write_mcp_api.py` writes into the project root before every build and checks; installed, Max Ultra MCP
+lists, reads and calls the tool from it ([the API](api.md#how-an-assistant-finds-the-tool)).
+
 ![Main window built from the starter](../assets/window-main.png)
 
 ## Files
@@ -42,7 +46,7 @@ Confetti** and **Burst From Here**. It also adds the Before / After compare slid
 | Template page | Target files | What it gives |
 | --- | --- | --- |
 | [launcher-bootstrap](templates/launcher-bootstrap.md) | `StartMyTool.ms`, `python/bootstrap.py` | Thin launcher (it also defines `MyToolAPI`); one session, clean restart polled on a Qt timer |
-| [api](templates/api.md) | `MyToolAPI.ms`, `python/api_entry.py`, `python/mytool/api.py`, `python/mytool/max_api.py` | The tool without its window: operations for MAXScript, Python and AI assistants; scene work on the main thread only |
+| [api](templates/api.md) | `MyToolAPI.ms`, `python/api_entry.py`, `python/mytool/api.py`, `python/mytool/max_api.py`, `tools/write_mcp_api.py` | The tool without its window: operations for MAXScript, Python and AI assistants; scene work on the main thread only; `max-ultra-mcp-api.json` written from the operations so Max Ultra MCP finds the installed tool |
 | [package-basics](templates/package-basics.md) | `python/mytool/__init__.py`, `settings.py`, `donation.py`, `resources.py` | Identity (name, version, developer, links, donation URL and offers), JSON settings with test overrides, when a donation is offered, package paths |
 | [qt-compat](templates/qt-compat.md) | `python/mytool/qt_compat.py` | PySide2 / PySide6, screens by position, work areas, active viewport, DWM corners, Max hotkeys, safe mode |
 | [ui-scale](templates/ui-scale.md) | `python/mytool/ui_scale.py` | Interface size for 2K / 4K screens: `px()`, `pt()`, the spacing scale `space()`, scaled style sheet |
@@ -82,7 +86,7 @@ Assets the project needs besides the code:
    the launcher file name `StartMyTool.ms` and the brand icon `assets/mytool.svg`.
 2. Optionally replace the object-name prefix `tool` (`#toolWindow`, `"toolPanel"`) with a short prefix of the tool in
    both `style.qss` and the Python files, so two tools' style sheets can never collide.
-3. Fill `__init__.py`: `__version__`, `SUBTITLE`, `DEVELOPER`, `LINKS`, `DONATE_URL`, `DONATE_OFFERS` and the rotating
+3. Fill `__init__.py`: `__version__`, `SUBTITLE`, `DEVELOPER`, `PACKAGE_GUID` (the packager's, once the package exists), `MAX_VERSIONS`, `LINKS`, `DONATE_URL`, `DONATE_OFFERS` and the rotating
    link's `PROMOTIONS` (the owner's own sites and tools; `()` for none). Leave unknown values empty; About
    and the Donate buttons leave out what is empty. Never invent a developer name, link or payment destination.
 4. Replace `ui/main_window.py`'s example content with the tool's panels, in one column about as wide as the
@@ -98,7 +102,8 @@ Assets the project needs besides the code:
 6. Put scene work in `max_api.py` (main thread, pymxs only there) and heavy pure work in jobs through
    `controller.run_job` or a child process (see [Max reliability](max-reliability.md)). Give every operation of the
    window an entry in `api.py`'s `OPERATIONS` (purpose, `changes_scene`, checked parameters, an example, `dry_run`
-   for scene changes) and let the window call it: the [API](api.md) is part of every tool, not an extra.
+   for scene changes) and let the window call it: the [API](api.md) is part of every tool, not an extra. Write
+   `WHEN_TO_USE` and run `python tools/write_mcp_api.py` so Max Ultra MCP can find it once installed.
 7. Keep the Python 3.7 floor if Max 2022 is supported; compile every module with the oldest and newest target Python.
 8. Run the interface harness inside each available Max and the host checks in [testing](testing.md), then package as [MaxPkg delivery](maxpkg-delivery.md)
    describes. New runtime files must be added to the packager's explicit file list.

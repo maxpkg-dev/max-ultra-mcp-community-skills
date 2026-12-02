@@ -1,8 +1,8 @@
 # Template: The API (the tool without its window)
 
-The tool's operations for MAXScript, Python and AI assistants through Max Ultra MCP, with no window open (see [the API](../api.md)). `MyToolAPI.ms` defines `MyToolAPI.call operation params:"{...}"`; `api_entry.py` loads the package the window starts, or the window's own modules; `api.py` holds the operations with checked parameters, `describe`, the envelope and the JSON and MAXScript entry points; `max_api.py` does the scene work on the main thread only, with `dry_run` and one undo record for changes. The window calls the same functions.
+The tool's operations for MAXScript, Python and AI assistants through Max Ultra MCP, with no window open (see [the API](../api.md)). `MyToolAPI.ms` defines `MyToolAPI.call operation params:"{...}"`; `api_entry.py` loads the package the window starts, or the window's own modules; `api.py` holds the operations with checked parameters, `describe`, the envelope and the JSON and MAXScript entry points; `max_api.py` does the scene work on the main thread only, with `dry_run` and one undo record for changes. The window calls the same functions. `tools/write_mcp_api.py` (a developer's tool, not shipped) writes `max-ultra-mcp-api.json` into the project root from `api.mcp_api_manifest()`, so Max Ultra MCP finds the installed tool ([finding the tool](../api.md#how-an-assistant-finds-the-tool)).
 
-Copy into the tool's project at the shown path and rename as described in [starter templates](../starter-templates.md); replace the example operations with the tool's own. Verified inside 3ds Max 2022 (Python 3.7.9 / PySide2 5.15.1) and 3ds Max 2027 (Python 3.13.9 / PySide6 6.8.3) through Max Ultra MCP (the trainer's checks, and `MyToolAPI.call "describe"` sent through `max_execute`).
+Copy into the tool's project at the shown path and rename as described in [starter templates](../starter-templates.md); replace the example operations with the tool's own. Verified inside 3ds Max 2022 (Python 3.7.9 / PySide2 5.15.1) and 3ds Max 2027 (Python 3.13.9 / PySide6 6.8.3) through Max Ultra MCP (the trainer's checks, and `MyToolAPI.call "describe"` sent through `max_execute`). The API file's writer and checks were run with Python 3.7.9 and 3.13.9 outside Max, the file passed Max Ultra MCP's own validator, and Max Ultra MCP's generated call script was run inside 3ds Max 2027 (see [evidence](../evidence.md#version-140)).
 
 ## `MyToolAPI.ms`
 
@@ -103,6 +103,8 @@ work), so a fix reaches both. The rules:
 * No dialogs, no prompts, no windows: a missing answer is an error with a clear message.
 * Main thread only for scene work (MAXScript, Max Ultra MCP's max_execute and the window all run there).
 * API_VERSION grows only when an existing call changes meaning; a new operation does not change it.
+* Max Ultra MCP finds the installed tool by max-ultra-mcp-api.json in its package folder: mcp_api_manifest() builds
+  it from OPERATIONS and tools/write_mcp_api.py writes it before every build. Never edit that file by hand.
 
 From Python: `from mytool import api; api.call("scene_summary", selection_only=True)`.
 From MAXScript (after MyToolAPI.ms ran, which the launcher does): `MyToolAPI.call "describe"` or
@@ -115,11 +117,20 @@ import re
 import sys
 import traceback
 
-from . import TOOL_NAME, __version__
+from . import DEVELOPER, MAX_VERSIONS, PACKAGE_GUID, TOOL_NAME, __version__
 from . import max_api, settings
 
 API_VERSION = 1
 LOG = logging.getLogger("mytool.api")
+
+# How an AI assistant finds this tool through Max Ultra MCP (max_tool_apis_list shows it next to every installed
+# tool): one or two sentences on the tasks it does better than custom MAXScript, in the user's words for them.
+WHEN_TO_USE = ("Count the objects of the scene or the selection by kind, and add a prefix to object names with a "
+               "dry run first and one undo record. Prefer it to custom MAXScript for these tasks.")
+MCP_API_FILE = "max-ultra-mcp-api.json"  # In the package root, next to manifest.ini (written, never hand-edited)
+MCP_API_SCHEMA = "max-ultra-mcp-api/1"
+API_SCRIPT, API_GLOBAL = "MyToolAPI.ms", "MyToolAPI"  # Starts the API without the window
+WINDOW_SCRIPT = "StartMyTool.ms"  # Opens the tool
 
 # The settings an assistant may read and change; window positions and counters stay the tool's own.
 PUBLIC_SETTINGS = {
@@ -140,7 +151,7 @@ class ApiError(Exception):
 
 # The operations ------------------------------------------------------------------------------------------------------
 def _describe():
-    return {"tool": TOOL_NAME, "version": __version__, "api_version": API_VERSION,
+    return {"tool": TOOL_NAME, "version": __version__, "api_version": API_VERSION, "when_to_use": WHEN_TO_USE,
             "operations": [dict(name=name, **{key: value for key, value in entry.items() if key != "function"})
                            for name, entry in sorted(OPERATIONS.items())]}
 
@@ -197,7 +208,7 @@ OPERATIONS = {
     "add_prefix": {
         "function": max_api.add_prefix,
         "summary": "Put a prefix in front of object names that lack it; one undo record. Try dry_run first.",
-        "changes_scene": True,
+        "changes_scene": True, "long_running": False,  # long_running: Max Ultra MCP runs it as a job
         "params": {"prefix": {"type": "string", "required": True, "pattern": "^[A-Za-z0-9_-]{1,32}$",
                               "text": "Letters, digits, - and _ (1-32)"},
                    "selection_only": {"type": "boolean", "default": True,
@@ -288,6 +299,64 @@ def call_json(text):
     return json.dumps(call(request.get("operation", "describe"), **request.get("params", {})), ensure_ascii=False)
 
 
+# Max Ultra MCP's API file --------------------------------------------------------------------------------------------
+def _json_schema(specs):
+    """The parameter specs above as the JSON Schema subset Max Ultra MCP checks before it calls the tool."""
+    properties, required = {}, []
+    for name, spec in sorted(specs.items()):
+        schema = {}
+        if spec.get("type", "any") != "any":
+            schema["type"] = spec["type"]
+        if "choices" in spec:
+            schema["enum"] = list(spec["choices"])
+        for key in ("minimum", "maximum", "pattern", "default"):
+            if key in spec:
+                schema[key] = spec[key]
+        if spec.get("text"):
+            schema["description"] = spec["text"]
+        properties[name] = schema
+        if spec.get("required"):
+            required.append(name)
+    schema = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    schema["additionalProperties"] = False
+    return schema
+
+
+def mcp_api_manifest():
+    """The content of max-ultra-mcp-api.json, built from OPERATIONS (describe is always callable, so not listed)."""
+    tool = {"name": TOOL_NAME, "version": __version__}
+    if DEVELOPER:
+        tool["developer"] = DEVELOPER
+    if PACKAGE_GUID:
+        tool["packageGuid"] = PACKAGE_GUID
+    tool["whenToUse"] = WHEN_TO_USE
+    manifest = {"schema": MCP_API_SCHEMA, "tool": tool, "apiVersion": API_VERSION}
+    if MAX_VERSIONS:
+        manifest["max"] = {"min": MAX_VERSIONS[0], "max": MAX_VERSIONS[-1]}
+    manifest["load"] = {"maxscript": API_SCRIPT, "global": API_GLOBAL}
+    manifest["window"] = {"maxscript": WINDOW_SCRIPT}
+    manifest["operations"] = [
+        {"name": name, "summary": entry["summary"], "changesScene": bool(entry["changes_scene"]),
+         "supportsDryRun": "dry_run" in entry["params"], "longRunning": bool(entry.get("long_running", False)),
+         "params": _json_schema(entry["params"]), "example": dict(entry.get("example", {}).get("params", {}))}
+        for name, entry in sorted(OPERATIONS.items()) if name != "describe"]
+    return manifest
+
+
+def mcp_api_text():
+    """The file's exact text: two-space JSON, UTF-8, one newline at the end, so a rebuild gives the same bytes."""
+    return json.dumps(mcp_api_manifest(), indent=2, ensure_ascii=False) + "\n"
+
+
+def write_mcp_api_json(path):
+    """Write max-ultra-mcp-api.json to `path` (the package root's file); returns the path."""
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(mcp_api_text())
+    return path
+
+
 def call_from_maxscript():
     """MyToolAPI.call in MyToolAPI.ms: the request waits in the MAXScript global MyToolAPIRequest (JSON text); the
     answer goes to MyToolAPIResult (JSON text)."""
@@ -355,4 +424,207 @@ def add_prefix(prefix, selection_only=True, dry_run=False):
                     node.name = new
     return {"dry_run": bool(dry_run), "count": len(planned),
             "changed": [{"handle": handle, "from": old, "to": new} for handle, old, new in planned]}
+```
+
+## `tools/write_mcp_api.py`
+
+```python
+"""Write (or check) max-ultra-mcp-api.json, the file by which Max Ultra MCP finds MyTool's API (any Python 3.7+, no
+Qt, no 3ds Max):
+
+    python tools/write_mcp_api.py           write it into the project root (the package root once installed)
+    python tools/write_mcp_api.py --check   change nothing; exit 1 when the file is missing, out of date or invalid
+
+The content comes from python/mytool/api.py (mcp_api_manifest: OPERATIONS, API_VERSION, WHEN_TO_USE) and
+python/mytool/__init__.py (TOOL_NAME, __version__, DEVELOPER, PACKAGE_GUID, MAX_VERSIONS). Run it before every build
+and add the file to the packager's file list. The checks mirror Max Ultra MCP's own rules for the file; when the
+packager's INI is found (maxpkg-packager.ini, or --ini), its packageGuid, version and 3ds Max range must agree.
+"""
+
+import argparse
+import importlib.util
+import io
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PACKAGE = "mytool"
+GUID = re.compile(r"^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$", re.I)
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+OPERATION = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+SCHEMA_KEYS = {"type", "enum", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "exclusiveMinimum",
+               "exclusiveMaximum", "minItems", "maxItems", "items", "properties", "required", "additionalProperties",
+               "description", "default", "title", "examples", "format"}
+
+
+def load_api():
+    """mytool.api from this project, loaded by path (importing the package is passive: no window, no scene)."""
+    folder = os.path.join(ROOT, "python", PACKAGE)
+    spec = importlib.util.spec_from_file_location(PACKAGE, os.path.join(folder, "__init__.py"),
+                                                  submodule_search_locations=[folder])
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[PACKAGE] = package
+    spec.loader.exec_module(package)
+    from mytool import api
+    return api
+
+
+def text_of(value, field, maximum, problems, required=False):
+    if value is None and not required:
+        return
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        problems.append("{} must be text of 1-{} characters".format(field, maximum))
+
+
+def script_path(value, field, problems):
+    parts = re.split(r"[\\/]", value) if isinstance(value, str) else []
+    if (not parts or os.path.isabs(value) or ":" in value or ".." in parts
+            or os.path.splitext(value)[1].lower() not in (".ms", ".mse")):
+        problems.append("{} must be a .ms or .mse path inside the package".format(field))
+    elif not os.path.isfile(os.path.join(ROOT, *parts)):
+        problems.append("{} names a file the project does not have: {}".format(field, value))
+
+
+def schema_problems(schema, field, problems):
+    for key in sorted(set(schema) - SCHEMA_KEYS):
+        problems.append("{} uses {!r}, which Max Ultra MCP does not check".format(field, key))
+    if "pattern" in schema:
+        if not schema["pattern"].startswith("^") or not schema["pattern"].endswith("$"):
+            problems.append("{}.pattern must start with ^ and end with $ (Python matches from the start only, "
+                            "JavaScript anywhere)".format(field))
+        if "(?P" in schema["pattern"]:
+            problems.append("{}.pattern uses Python-only syntax".format(field))
+    for name, child in schema.get("properties", {}).items():
+        schema_problems(child, "{}.{}".format(field, name), problems)
+
+
+def problems_of(document, api):
+    """Max Ultra MCP's rules for the file (core/tool-apis.js, validateApiDocument), plus the tool's own checks."""
+    problems = []
+    if document.get("schema") != "max-ultra-mcp-api/1":
+        problems.append('schema must be "max-ultra-mcp-api/1"')
+    tool = document.get("tool") or {}
+    text_of(tool.get("name"), "tool.name", 80, problems, required=True)
+    text_of(tool.get("whenToUse"), "tool.whenToUse", 600, problems, required=True)
+    text_of(tool.get("version"), "tool.version", 40, problems)
+    text_of(tool.get("developer"), "tool.developer", 120, problems)
+    if "packageGuid" in tool and not GUID.match(str(tool["packageGuid"])):
+        problems.append("tool.packageGuid must be the MaxPkg package GUID")
+    version = document.get("apiVersion")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        problems.append("apiVersion must be a positive integer")
+    years = document.get("max", {})
+    for key in ("min", "max"):
+        if key in years and not (isinstance(years[key], int) and 2000 <= years[key] <= 2100):
+            problems.append("max.{} must be a 3ds Max release year".format(key))
+    if years.get("min", 0) > years.get("max", 9999):
+        problems.append("max.min must not exceed max.max")
+    load = document.get("load") or {}
+    script_path(load.get("maxscript"), "load.maxscript", problems)
+    if not IDENTIFIER.match(str(load.get("global", ""))):
+        problems.append("load.global must be a MAXScript identifier of at most 64 characters")
+    if "window" in document:
+        script_path(document["window"].get("maxscript"), "window.maxscript", problems)
+    operations = document.get("operations")
+    if not isinstance(operations, list) or not 1 <= len(operations) <= 100:
+        problems.append("operations must hold 1-100 entries")
+        return problems
+    seen = set()
+    for index, entry in enumerate(operations):
+        field = "operations[{}]".format(index)
+        name = entry.get("name", "")
+        if not OPERATION.match(str(name)):
+            problems.append("{}.name must start with a letter: letters, digits and _ (at most 64)".format(field))
+        if name.lower() in seen:
+            problems.append("{}.name {!r} is duplicated".format(field, name))
+        seen.add(name.lower())
+        text_of(entry.get("summary"), field + ".summary", 400, problems, required=True)
+        for flag in ("changesScene", "supportsDryRun", "longRunning"):
+            if not isinstance(entry.get(flag), bool):
+                problems.append("{}.{} must be true or false".format(field, flag))
+        params = entry.get("params") or {}
+        if params.get("type") != "object" or params.get("additionalProperties") is not False:
+            problems.append(field + '.params must be an object schema with "additionalProperties": false')
+        schema_problems(params, field + ".params", problems)
+        if entry.get("supportsDryRun") and "dry_run" not in params.get("properties", {}):
+            problems.append(field + " supports a dry run without a dry_run parameter")
+        if entry.get("changesScene") and not entry.get("supportsDryRun"):
+            problems.append(field + " changes the scene without dry_run")
+        operation = api.OPERATIONS.get(name)
+        if operation is None:
+            problems.append("{} {!r} is not in api.OPERATIONS".format(field, name))
+            continue
+        try:  # The example must pass the tool's own checks (and so Max Ultra MCP's)
+            api._arguments(operation, entry.get("example", {}))
+        except api.ApiError as error:
+            problems.append("{}.example: {}".format(field, error))
+    listed = set(api.OPERATIONS) - {"describe"}
+    if listed != seen:
+        problems.append("operations differ from api.OPERATIONS: {}".format(", ".join(sorted(listed ^ seen))))
+    return problems
+
+
+def read_ini(path):
+    """The packager's INI (UTF-16 with a BOM, or UTF-8): {key: value} of its [settings] section."""
+    raw = io.open(path, "rb").read()
+    text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
+    values, section = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.strip("[]").lower()
+        elif "=" in line and section == "settings":
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def ini_problems(document, ini):
+    problems = []
+    tool, years = document["tool"], document.get("max", {})
+    guid = ini.get("packageGuid", "")
+    if guid and GUID.match(guid):
+        if not tool.get("packageGuid"):
+            problems.append("PACKAGE_GUID is empty; set it to the packager's packageGuid")
+        elif GUID.match(tool["packageGuid"]).group(1).lower() != GUID.match(guid).group(1).lower():
+            problems.append("PACKAGE_GUID differs from the packager's packageGuid")
+    for ini_key, value in (("version", tool.get("version")), ("min3dsMax", years.get("min")),
+                           ("max3dsMax", years.get("max"))):
+        if ini.get(ini_key) and value is not None and ini[ini_key] != str(value):
+            problems.append("{} is {} in the packager's INI and {} in the tool".format(ini_key, ini[ini_key], value))
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--check", action="store_true", help="only check the file; exit 1 when it is out of date")
+    parser.add_argument("--ini", help="the packager's INI (default: maxpkg-packager.ini in the project root)")
+    options = parser.parse_args()
+    api = load_api()
+    target = os.path.join(ROOT, api.MCP_API_FILE)
+    text = api.mcp_api_text()
+    document = json.loads(text)
+    problems = problems_of(document, api)
+    ini_path = options.ini or os.path.join(ROOT, "maxpkg-packager.ini")
+    if os.path.isfile(ini_path):
+        problems += ini_problems(document, read_ini(ini_path))
+    if options.check:
+        current = io.open(target, encoding="utf-8").read() if os.path.isfile(target) else None
+        if current != text:
+            problems.append("{} is {}; run python tools/write_mcp_api.py".format(
+                api.MCP_API_FILE, "missing" if current is None else "out of date"))
+    if problems:
+        print("\n".join("problem: " + problem for problem in problems))
+        return 1
+    if not options.check:
+        api.write_mcp_api_json(target)
+    print("{} {}: {} operations".format(api.MCP_API_FILE, "is current" if options.check else "written",
+                                        len(document["operations"])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
 ```

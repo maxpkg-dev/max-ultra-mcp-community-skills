@@ -16,6 +16,10 @@ __version__ = "1.0.0"
 TOOL_NAME = "MyTool"
 SUBTITLE = "One line about what the tool does"
 DEVELOPER = "Developer Name"  # Public name; About leaves out empty values (never invent them).
+# The MaxPkg package: its GUID (packageGuid in the packager's INI; "" until the package exists, never borrowed) and
+# the 3ds Max releases it supports (min3dsMax, max3dsMax). Max Ultra MCP reads both from max-ultra-mcp-api.json.
+PACKAGE_GUID = ""
+MAX_VERSIONS = (2022, 2027)
 LINKS = (("3dground.net", "https://3dground.net"),)  # (label, https URL) pairs shown in About.
 DONATE_URL = "https://3dground.net"  # Only a destination the owner gave; "" hides every Donate button.
 # Where a donation is offered (see donation.py); ask the owner which ones they want. () = only the address in About.
